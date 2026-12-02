@@ -7,6 +7,7 @@ const net=require('net');
 const {spawn}=require('child_process');
 const selfTest=process.argv.includes('--self-test');
 let server=null,window=null,serverConfig=null,jobTimer=null,checkingJob=false;
+const activeNotifications=new Set();
 const notificationModes=new Set(['all','exports','off']);
 let notificationMode='exports';
 const tracker=createJobTracker(job=>{if(shouldNotify(notificationMode,job))showTaskNotification(job)});
@@ -28,8 +29,10 @@ function focusJob(kind){
 function showTaskNotification(job){
  if(!Notification.isSupported())return false;
  const details=notificationText(job),notice=new Notification({...details,silent:false});
+ activeNotifications.add(notice);
+ notice.once('close',()=>activeNotifications.delete(notice));
  notice.on('click',()=>focusJob(job.kind));
- notice.on('failed',(_event,error)=>console.error('系统通知失败：',error));
+ notice.on('failed',(_event,error)=>{activeNotifications.delete(notice);console.error('系统通知失败：',error)});
  notice.show();return true;
 }
 async function pollJob(){
@@ -111,7 +114,9 @@ ipcMain.handle('set-notification-preference',(_event,mode)=>saveNotificationMode
 ipcMain.handle('test-notification',()=>{
  if(!Notification.isSupported())throw new Error('此系统当前不支持应用通知。');
  const notice=new Notification({title:'拆集工作台 · 测试通知',body:'通知已送出。完成拆集后会按所选范围提醒你。'});
- notice.on('click',()=>focusJob('export'));notice.on('failed',(_event,error)=>console.error('测试通知失败：',error));
+ activeNotifications.add(notice);
+ notice.once('close',()=>activeNotifications.delete(notice));
+ notice.on('click',()=>focusJob('export'));notice.on('failed',(_event,error)=>{activeNotifications.delete(notice);console.error('测试通知失败：',error)});
  notice.show();return true;
 });
 app.on('before-quit',()=>{app.isQuitting=true;if(jobTimer)clearInterval(jobTimer);if(server)server.kill('SIGTERM')});

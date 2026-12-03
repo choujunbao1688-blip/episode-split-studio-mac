@@ -6,13 +6,19 @@ const fs=require('fs');
 const net=require('net');
 const {spawn}=require('child_process');
 const selfTest=process.argv.includes('--self-test');
-let server=null,window=null,serverConfig=null,jobTimer=null,checkingJob=false;
+let server=null,window=null,serverConfig=null,jobTimer=null,checkingJob=false,lastEventSeq=0;
 const activeNotifications=new Set();
-const notificationModes=new Set(['all','exports','off']);
-let notificationMode='exports';
+const notificationModes=new Set(['all','off']);
+let notificationMode='all';
 const tracker=createJobTracker(job=>{if(shouldNotify(notificationMode,job))showTaskNotification(job)});
 function preferencePath(){return path.join(app.getPath('userData'),'notification-settings.json')}
-function loadNotificationMode(){try{let value=JSON.parse(fs.readFileSync(preferencePath(),'utf8')).mode;return notificationModes.has(value)?value:'exports'}catch{return 'exports'}}
+function loadNotificationMode(){
+ try{
+  const value=JSON.parse(fs.readFileSync(preferencePath(),'utf8')).mode;
+  // beta.7 used "exports" as its default; upgrade it to the new all-task scope.
+  return value==='off'?'off':'all';
+ }catch{return 'all'}
+}
 function saveNotificationMode(mode){
  if(!notificationModes.has(mode))throw new Error('通知选项无效。');
  const file=preferencePath(),temp=file+'.tmp';fs.mkdirSync(path.dirname(file),{recursive:true});
@@ -20,7 +26,7 @@ function saveNotificationMode(mode){
  notificationMode=mode;return {mode,supported:Notification.isSupported()};
 }
 function focusJob(kind){
- const step=kind==='plan'?2:kind==='export'||kind==='export-srt'?4:3;
+ const step=kind==='plan'?2:['export','export-clean','export-srt'].includes(kind)?4:3;
  if(!window)createWindow(serverConfig.token,serverConfig.port);
  if(window.isMinimized())window.restore();window.show();window.focus();
  if(window.webContents.isLoading())window.webContents.once('did-finish-load',()=>window?.webContents.send('open-task',step));
@@ -39,8 +45,11 @@ async function pollJob(){
  if(checkingJob||!serverConfig||app.isQuitting)return;
  checkingJob=true;
  try{const {token,port}=serverConfig;
-  const response=await fetch(`http://127.0.0.1:${port}/job`,{headers:{'X-Studio-Token':token},signal:AbortSignal.timeout(3000)});
-  if(response.ok)tracker.observe(await response.json());
+  const response=await fetch(`http://127.0.0.1:${port}/job-events?after=${lastEventSeq}`,{headers:{'X-Studio-Token':token},signal:AbortSignal.timeout(3000)});
+  if(response.ok){
+   const data=await response.json();
+   for(const event of data.events||[]){tracker.observe(event);lastEventSeq=Math.max(lastEventSeq,event.seq)}
+  }
  }catch(error){console.error('任务状态暂不可读：',error.message)}finally{checkingJob=false}
 }
 function startJobMonitor(){if(jobTimer)clearInterval(jobTimer);void pollJob();jobTimer=setInterval(()=>void pollJob(),1200)}
@@ -113,7 +122,7 @@ ipcMain.handle('notification-preference',()=>({mode:notificationMode,supported:N
 ipcMain.handle('set-notification-preference',(_event,mode)=>saveNotificationMode(mode));
 ipcMain.handle('test-notification',()=>{
  if(!Notification.isSupported())throw new Error('此系统当前不支持应用通知。');
- const notice=new Notification({title:'拆集工作台 · 测试通知',body:'通知已送出。完成拆集后会按所选范围提醒你。'});
+ const notice=new Notification({title:'拆集工作台 · 测试通知',body:'所有任务结束时均会提醒：完成、失败或中断。'});
  activeNotifications.add(notice);
  notice.once('close',()=>activeNotifications.delete(notice));
  notice.on('click',()=>focusJob('export'));notice.on('failed',(_event,error)=>{activeNotifications.delete(notice);console.error('测试通知失败：',error)});

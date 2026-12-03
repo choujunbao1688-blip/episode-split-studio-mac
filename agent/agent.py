@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Episode Split Studio local processor. Python 3.10+, FFmpeg, Pillow."""
 import argparse, array, base64, copy, hashlib, hmac, json, math, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, wave
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from fractions import Fraction
 from functools import lru_cache
@@ -14,6 +15,8 @@ except ImportError:
 
 VIDEO_EXT={'.mp4','.mov','.mkv','.m4v','.avi'}
 STATE={'files':[], 'plan':[], 'settings':{}, 'job':None, 'samples':{}, 'sampleCovers':{}, 'tailPreviews':{}, 'warnings':[], 'orderConfirmed':False}
+JOB_EVENTS=deque(maxlen=512)
+JOB_EVENT_SEQUENCE=0
 PLAN_FIELDS=('target','startEpisode','minSeconds','maxSeconds','removeOld','trimIntroSeconds','trimIntroFrames','autoRemoveIntroCover')
 LOCK=threading.RLock()
 TOKEN=secrets.token_urlsafe(18)
@@ -772,11 +775,28 @@ def start_job(kind,fn):
  def worker():
   try:
    result=fn(progress)
-   with LOCK:job.update(status='done',result=result,progress=100,message='完成')
+   with LOCK:
+    job.update(status='done',result=result,progress=100,message='完成')
+    record_job_event(job)
   except Exception as e:
-   with LOCK:job.update(status='error',error=str(e),message='任务失败')
+   with LOCK:
+    job.update(status='error',error=str(e),message='任务失败')
+    record_job_event(job)
  threading.Thread(target=worker,daemon=True).start()
  return job
+
+def record_job_event(job):
+ """Called under LOCK once whenever an asynchronous task finishes."""
+ global JOB_EVENT_SEQUENCE
+ JOB_EVENT_SEQUENCE+=1
+ result=job.get('result')
+ summary={k:result[k] for k in ('count','files','episode','srtFolder') if k in result} if isinstance(result,dict) else {}
+ JOB_EVENTS.append({'seq':JOB_EVENT_SEQUENCE,'id':job['id'],'kind':job['kind'],
+                    'status':job['status'],'result':summary,'error':job.get('error')})
+
+def job_events_after(sequence):
+ with LOCK:return {'events':[copy.deepcopy(e) for e in JOB_EVENTS if e['seq']>sequence],
+                   'latest':JOB_EVENT_SEQUENCE}
 
 def safe_out(folder):
  p=Path(folder).expanduser().resolve()
@@ -964,6 +984,10 @@ class Handler(BaseHTTPRequestHandler):
     with LOCK:self.respond({k:v for k,v in STATE.items() if k!='analyses'})
    elif path=='/history':self.respond(visible_history())
    elif path=='/job':self.respond(STATE['job'] or {})
+   elif path=='/job-events':
+    query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+    after=max(0,int(query.get('after',['0'])[0]))
+    self.respond(job_events_after(after))
    elif path=='/poster':
     p=STATE.get('poster')
     if not p or not Path(p).is_file():raise ValueError('未选择海报')
@@ -1166,7 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
     modes=[(mode,out)]
     if settings.get('exportSrt') and settings.get('srtFolder'):
      modes.append(('srt',Path(settings['srtFolder']).expanduser().resolve()))
-    self.respond(start_job('export',lambda progress:tracked_export(modes,rows,settings,lambda:export_episodes(rows,settings,out,progress))))
+    self.respond(start_job('export-clean' if mode=='clean' else 'export',lambda progress:tracked_export(modes,rows,settings,lambda:export_episodes(rows,settings,out,progress))))
    elif path=='/export-srt':
     with LOCK:STATE['settings'].update(data.get('settings',{}))
     require_current_plan(STATE['settings'])
@@ -1188,4 +1212,3 @@ def main():
  print(f'\n拆集工作台本机助手已启动。\n连接地址：http://127.0.0.1:{args.port}\n连接码：{TOKEN}\n保持此窗口打开；关闭窗口会停止本机处理。\n',flush=True)
  ThreadingHTTPServer(('127.0.0.1',args.port),Handler).serve_forever()
 if __name__=='__main__':main()
-

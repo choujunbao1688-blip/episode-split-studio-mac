@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ENGINE_VERSION = 'story-v1'
+ENGINE_VERSION = 'story-v2'
 
 # These are cues for *candidate review*, not a semantic classifier.  A major
 # event needs a safe speech boundary and corroborating audio/visual evidence.
@@ -201,7 +201,7 @@ def sample_text(path, acoustic, start, end, settings, cache, limit=14):
 
 
 def add_visual_evidence(candidates, descriptions):
-    """Visual reports only add cautious hints; never claim a mental state as fact."""
+    """A small VLM can hallucinate: visual-only reports must not create cuts."""
     for candidate in candidates:
         report = min(descriptions, key=lambda item: abs(item['time'] - candidate['time']), default=None)
         if not report or abs(report['time'] - candidate['time']) > 1.2:
@@ -209,13 +209,9 @@ def add_visual_evidence(candidates, descriptions):
         clue = report.get('reveal', 'none')
         emotion = report.get('expression_change', 'none')
         action = report.get('action_change', False)
-        if clue not in {'none', ''}:
-            candidate['score'] = max(candidate['score'], 69)
-            candidate['reason'] += '、视觉线索（需复核）'
+        if clue not in {'none', ''} or emotion not in {'none', ''} or action:
+            candidate['reason'] += '、视觉提示（需人工核对）'
             candidate['review'] = True
-        elif emotion not in {'none', ''} or action:
-            candidate['score'] = min(85, candidate['score'] + 7)
-            candidate['reason'] += '、表情/动作变化（需复核）'
-            candidate['review'] = True
-        candidate['confidence'] = min(80, candidate['confidence'] + 4)
+            if candidate['priority'] in {'P1', 'P2'}:
+                candidate['score'] = min(85, candidate['score'] + 3)
     return candidates

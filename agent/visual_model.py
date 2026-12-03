@@ -97,7 +97,7 @@ class VisualAnalyzer:
                     if data.get('reveal') in {'none', 'document', 'message', 'person', 'object'} else 'none',
                 'action_change': data.get('action_change') is True}
 
-    def inspect(self, source, candidates, cache, limit=8):
+    def inspect(self, source, candidates, cache, limit=3):
         if not self.url:
             return []
         source = Path(source)

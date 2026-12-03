@@ -29,9 +29,10 @@ class NarrativeCutTests(unittest.TestCase):
                  'priority': '待复核', 'review': True}]
         story_analysis.add_visual_evidence(cues, [{'time': 55, 'reveal': 'document',
                                                    'expression_change': 'surprise', 'action_change': False}])
-        self.assertGreaterEqual(cues[0]['score'], 69)
+        self.assertEqual(cues[0]['score'], 47)
         self.assertTrue(cues[0]['review'])
-        self.assertIn('需复核', cues[0]['reason'])
+        self.assertIn('需人工核对', cues[0]['reason'])
+        self.assertEqual(story_analysis.choose_cuts(cues, 0, 120, 44, 113), [])
 
     def test_clue_and_ordinary_shot_are_not_equal_priority(self):
         label, score, priority = story_analysis.classify('Read the secret DNA report.')

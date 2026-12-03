@@ -100,6 +100,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/llama.cpp" -B "$RUNNER_TEMP/llama-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
           cmake --build "$RUNNER_TEMP/llama-build" --target llama-server --parallel 4
           cp "$RUNNER_TEMP/llama-build/bin/llama-server" build/bin/llama-server
+          cp "$RUNNER_TEMP/llama.cpp/LICENSE" build/models/llama.cpp-LICENSE.txt
           curl --fail --location --retry 3 --silent --show-error https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/main/SmolVLM2-500M-Video-Instruct-Q8_0.gguf -o build/models/SmolVLM2-500M-Video-Instruct-Q8_0.gguf
           curl --fail --location --retry 3 --silent --show-error https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/main/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf -o build/models/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf
           test "$(stat -f%z build/models/SmolVLM2-500M-Video-Instruct-Q8_0.gguf)" -gt 400000000

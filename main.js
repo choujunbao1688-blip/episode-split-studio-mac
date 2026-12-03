@@ -77,8 +77,12 @@ async function smoke(token,port){
 async function launch(){
  const agent=binary('episode-agent'),bin=binary('bin'),model=path.join(binary('models'),'ggml-base.bin');
  if(!fs.existsSync(agent)||!fs.existsSync(path.join(bin,'ffmpeg'))||!fs.existsSync(path.join(bin,'ffprobe'))||!fs.existsSync(path.join(bin,'episode-ocr'))||!fs.existsSync(path.join(bin,'whisper-cli'))||!fs.existsSync(model))return startupError('应用内的视频、文字或语音识别组件不完整，请重新安装。');
+ const visualEdition=fs.existsSync(path.join(binary('models'),'vision-edition.flag'));
+ const visionModel=path.join(binary('models'),'SmolVLM2-500M-Video-Instruct-Q8_0.gguf');
+ const visionProjector=path.join(binary('models'),'mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf');
+ if(visualEdition&&![path.join(bin,'llama-server'),visionModel,visionProjector].every(file=>fs.existsSync(file)))return startupError('视觉版缺少本地视觉模型或推理组件，请重新安装。');
  const port=await freePort();
- server=spawn(agent,['--port',String(port)],{env:{...process.env,PATH:bin+path.delimiter+(process.env.PATH||''),EPISODE_WHISPER_MODEL:model,PYTHONUNBUFFERED:'1'},stdio:['ignore','pipe','pipe']});
+ server=spawn(agent,['--port',String(port)],{env:{...process.env,PATH:bin+path.delimiter+(process.env.PATH||''),EPISODE_WHISPER_MODEL:model,PYTHONUNBUFFERED:'1',...(visualEdition?{EPISODE_VISION_REQUIRED:'1',EPISODE_VISION_MODEL:visionModel,EPISODE_VISION_PROJECTOR:visionProjector}:{})},stdio:['ignore','pipe','pipe']});
  let output='',started=false;
  const timer=setTimeout(()=>{if(!started)startupError('视频处理组件启动超时。')},15000);
  server.stdout.on('data',chunk=>{

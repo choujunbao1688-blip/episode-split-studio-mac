@@ -9,9 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageChops, ImageStat, ImageOps
 try:
- from . import text_clean
+ from . import text_clean, story_analysis, visual_model
 except ImportError:
- import text_clean
+ import text_clean, story_analysis, visual_model
 
 VIDEO_EXT={'.mp4','.mov','.mkv','.m4v','.avi'}
 STATE={'files':[], 'plan':[], 'settings':{}, 'job':None, 'samples':{}, 'sampleCovers':{}, 'tailPreviews':{}, 'warnings':[], 'orderConfirmed':False}
@@ -121,11 +121,11 @@ def scan(folder,poster):
   files=previous['files']
   with LOCK:
    if STATE.get('job') and STATE['job']['status']=='running':raise ValueError('任务运行中，暂不能重新导入素材。')
-   STATE.update(files=files,poster=poster_path,plan=previous['plan'],planParams=previous['planParams'],planFingerprints=previous['fingerprints'],posterFingerprint=previous.get('posterFingerprint'),sourceBounds=previous.get('sourceBounds'),settings=previous['settings'],warnings=warnings,orderConfirmed=True,sourceOrderMode=previous.get('sourceOrderMode','auto'),samples={},sampleCovers={},sampleSignature=None)
+   STATE.update(files=files,poster=poster_path,plan=previous['plan'],planParams=previous['planParams'],planEngine=previous.get('planEngine'),planFingerprints=previous['fingerprints'],posterFingerprint=previous.get('posterFingerprint'),sourceBounds=previous.get('sourceBounds'),settings=previous['settings'],warnings=warnings,orderConfirmed=True,sourceOrderMode=previous.get('sourceOrderMode','auto'),samples={},sampleCovers={},sampleSignature=None)
  else:
   with LOCK:
    if STATE.get('job') and STATE['job']['status']=='running':raise ValueError('任务运行中，暂不能重新导入素材。')
-   STATE.update(files=files,poster=poster_path,plan=[],planParams=None,planFingerprints=None,posterFingerprint=None,sourceBounds=None,warnings=warnings,orderConfirmed=True,sourceOrderMode='auto',samples={},sampleCovers={},sampleSignature=None)
+   STATE.update(files=files,poster=poster_path,plan=[],planParams=None,planEngine=None,planFingerprints=None,posterFingerprint=None,sourceBounds=None,warnings=warnings,orderConfirmed=True,sourceOrderMode='auto',samples={},sampleCovers={},sampleSignature=None)
  persist()
  return {'files':files,'warnings':warnings,'duration':sum(f['duration'] for f in files),'size':sum(f['size'] for f in files),'reused':reused,'plan':STATE['plan'] if reused else [],'settings':STATE['settings'] if reused else {}}
 
@@ -164,7 +164,7 @@ def load_history():
 
 def analysis_snapshot():
  with LOCK:
-  return {k:copy.deepcopy(STATE.get(k)) for k in ('files','poster','plan','planParams','planFingerprints','posterFingerprint','sourceBounds','settings','sourceOrderMode')}
+  return {k:copy.deepcopy(STATE.get(k)) for k in ('files','poster','plan','planParams','planEngine','planFingerprints','posterFingerprint','sourceBounds','settings','sourceOrderMode')}
 
 def save_analysis_history():
  with LOCK:
@@ -322,7 +322,7 @@ def tracked_export(modes,rows,settings,task):
 
 def persist():
  with LOCK:
-  data={k:STATE.get(k) for k in ('files','poster','plan','planParams','planFingerprints','posterFingerprint','sourceBounds','settings','warnings','orderConfirmed','sourceOrderMode')}
+  data={k:STATE.get(k) for k in ('files','poster','plan','planParams','planEngine','planFingerprints','posterFingerprint','sourceBounds','settings','warnings','orderConfirmed','sourceOrderMode')}
   CACHE.mkdir(parents=True,exist_ok=True)
   fd,name=tempfile.mkstemp(prefix='state-',suffix='.tmp',dir=CACHE)
   try:
@@ -406,6 +406,9 @@ def analyse(f):
  kept=[]
  for c in candidates:
   if all(abs(c['time']-x['time'])>2 for x in kept): kept.append(c)
+ for s in scenes:
+  if intro+7<s<tail-7 and all(abs(s-x['time'])>1.5 for x in kept):
+   kept.append({'time':round(s,2),'score':1.15,'reason':'镜头切换（需核对剧情）'})
  return sorted(kept,key=lambda x:x['time']),round(intro,2),round(tail,2)
 
 def analysis_cache_key(f, poster=''):
@@ -487,8 +490,11 @@ def plan(settings, progress):
   files=list(STATE['files']);confirmed=STATE.get('orderConfirmed',False);poster=STATE.get('poster')
  if not files: raise ValueError('请先导入剧集。')
  if not confirmed:raise ValueError('请先在导入页确认原集顺序。')
+ if os.environ.get('EPISODE_VISION_REQUIRED')=='1' and not visual_model.enabled():
+  raise RuntimeError('视觉版安装包缺少本地模型或推理组件，请重新安装。')
+ engine=story_analysis.ENGINE_VERSION+('-vision' if visual_model.enabled() else '-basic')+'-'+settings.get('language','en')
  reusable=False
- if STATE.get('plan') and STATE.get('planParams')==plan_key(settings):
+ if STATE.get('plan') and STATE.get('planParams')==plan_key(settings) and STATE.get('planEngine')==engine:
   try:require_current_plan(settings);reusable=True
   except ValueError:pass
  if reusable:
@@ -507,22 +513,39 @@ def plan(settings, progress):
    i=futures[future];analyses[i]=future.result()
    progress(f'已分析 {completed}/{len(files)} · {files[i]["name"]}',completed/len(files)*75)
  rows=[]; startnum=max(1,int(settings.get('startEpisode',1)))
- threshold=2.45 if target>len(files) else 2.7
- for i,(f,(cands,intro,end)) in enumerate(zip(files,analyses)):
-  cuts=story_cuts(cands,intro,end,minlen,maxlen,threshold)
-  points=[intro]+[x['time'] for x in cuts]+[end]
-  for j in range(len(points)-1):
-   duration=points[j+1]-points[j]
-   rows.append({'id':len(rows)+1,'episode':startnum+len(rows),'source':i,'sourceOrdinal':i+1,'sourceNumber':f.get('sourceNumber'),'segment':j+1,'segmentsInSource':len(points)-1,'file':f['name'],'start':round(points[j],2),'end':round(points[j+1],2),'duration':round(duration,2),'cutReason':cuts[j]['reason'] if j<len(cuts) else '原集结尾','confidence':cuts[j]['confidence'] if j<len(cuts) else 90,'review':duration<minlen or duration>maxlen or (j<len(cuts) and cuts[j]['confidence']<40)})
+ warnings=list(STATE.get('warnings') or [])
+ with visual_model.VisualAnalyzer() as visual:
+  for i,(f,(cands,intro,end)) in enumerate(zip(files,analyses)):
+   speech=[]
+   if f.get('audio'):
+    try:speech=text_clean.voice_segments(f['path'],CACHE,settings.get('language','en'))
+    except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
+     warnings.append(f'{f["name"]}：语音分析不可用，剧情切点需人工复核（{str(exc)[:75]}）。')
+   texts=story_analysis.sample_text(f['path'],cands,intro,end,settings,CACHE)
+   candidates=story_analysis.evidence_candidates(cands,speech,texts,intro,end)
+   if visual.url and candidates:
+    descriptions=visual.inspect(f['path'],candidates,CACHE)
+    story_analysis.add_visual_evidence(candidates,descriptions)
+   cuts=story_analysis.choose_cuts(candidates,intro,end,minlen,maxlen)
+   points=[intro]+[x['time'] for x in cuts]+[end]
+   for j in range(len(points)-1):
+    duration=points[j+1]-points[j]
+    if j<len(cuts):
+     cue=cuts[j];reason=f'{cue["priority"]} · {cue["reason"]}'
+     if cue['review']:reason+='；情绪/伏笔等语义请人工复核'
+     confidence=cue['confidence']
+    else:reason='原集结尾';confidence=90
+    rows.append({'id':len(rows)+1,'episode':startnum+len(rows),'source':i,'sourceOrdinal':i+1,'sourceNumber':f.get('sourceNumber'),'segment':j+1,'segmentsInSource':len(points)-1,'file':f['name'],'start':round(points[j],2),'end':round(points[j+1],2),'duration':round(duration,2),'cutReason':reason,'confidence':confidence,'review':duration<minlen or duration>maxlen or (j<len(cuts) and cuts[j]['review'])})
+   progress(f'剧情事件与安全切点 {i+1}/{len(files)} · {f["name"]}',75+(i+1)/len(files)*22)
  fingerprints=plan_fingerprints(files)
  poster_fingerprint=file_fingerprint(poster) if poster and settings.get('autoRemoveIntroCover',True) else None
  bounds=[{'start':round(a,2),'end':round(e,2)} for _,a,e in analyses]
  validate_plan_coverage(rows,files,bounds,plan_key(settings))
- with LOCK: STATE.update(plan=rows,planParams=plan_key(settings),planFingerprints=fingerprints,posterFingerprint=poster_fingerprint,sourceBounds=bounds,settings=settings,analyses=[{'candidates':c,'cleanStart':a,'cleanEnd':e} for c,a,e in analyses],samples={},sampleCovers={},sampleSignature=None)
+ with LOCK: STATE.update(plan=rows,planParams=plan_key(settings),planEngine=engine,planFingerprints=fingerprints,posterFingerprint=poster_fingerprint,sourceBounds=bounds,settings=settings,warnings=warnings,analyses=[{'candidates':c,'cleanStart':a,'cleanEnd':e} for c,a,e in analyses],samples={},sampleCovers={},sampleSignature=None)
  persist()
  save_analysis_history()
  progress('分析完成',100)
- return {'plan':rows,'count':len(rows),'target':target,'warnings':STATE['warnings']}
+ return {'plan':rows,'count':len(rows),'target':target,'warnings':warnings}
 
 def font_for(name):
  for p in FONT_CHOICES.get(name,[])+FONT_CHOICES['Tinos']:
@@ -1042,7 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
      recent=max(runs.values(),key=lambda r:r.get('updatedAt',0)) if runs else {}
      video_runs=[r for name,r in runs.items() if name in {'normal','clean'}]
      output_run=max(video_runs,key=lambda r:r.get('updatedAt',0)) if video_runs else {}
-     STATE.update(files=copy.deepcopy(snapshot['files']),poster=snapshot.get('poster'),plan=copy.deepcopy(snapshot['plan']),planParams=snapshot['planParams'],planFingerprints=snapshot['fingerprints'],posterFingerprint=snapshot.get('posterFingerprint'),sourceBounds=copy.deepcopy(snapshot.get('sourceBounds')),settings=copy.deepcopy(recent.get('settings') or snapshot['settings']),sourceOrderMode=snapshot.get('sourceOrderMode','auto'),orderConfirmed=True,samples={},sampleCovers={},sampleSignature=None)
+     STATE.update(files=copy.deepcopy(snapshot['files']),poster=snapshot.get('poster'),plan=copy.deepcopy(snapshot['plan']),planParams=snapshot['planParams'],planEngine=snapshot.get('planEngine'),planFingerprints=snapshot['fingerprints'],posterFingerprint=snapshot.get('posterFingerprint'),sourceBounds=copy.deepcopy(snapshot.get('sourceBounds')),settings=copy.deepcopy(recent.get('settings') or snapshot['settings']),sourceOrderMode=snapshot.get('sourceOrderMode','auto'),orderConfirmed=True,samples={},sampleCovers={},sampleSignature=None)
      persist()
      self.respond({**{k:v for k,v in STATE.items() if k!='analyses'},'outputFolder':output_run.get('folder',''),'srtFolder':runs.get('srt',{}).get('folder','')})
    elif path=='/history/delete':

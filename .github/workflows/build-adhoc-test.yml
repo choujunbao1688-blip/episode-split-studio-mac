@@ -70,7 +70,7 @@ jobs:
             -c.mac.notarize=false \
             -c.mac.entitlements=build/entitlements.mac.adhoc.plist \
             -c.mac.entitlementsInherit=build/entitlements.mac.adhoc.inherit.plist \
-            -c.dmg.artifactName=episode-split-studio-0.1.7-beta.8-arm64-adhoc-test.dmg
+            -c.dmg.artifactName=episode-split-studio-0.1.7-beta.9-standard-arm64-adhoc-test.dmg
       - name: Verify signature and engine startup
         run: |
           app="release/mac-arm64/拆集工作台.app"
@@ -84,13 +84,83 @@ jobs:
           assert result.returncode==0, f'Packaged app failed with exit code {result.returncode}'
           assert 'Packaged engine health check passed' in result.stdout
           PY
-          hdiutil verify release/episode-split-studio-0.1.7-beta.8-arm64-adhoc-test.dmg
+          hdiutil verify release/episode-split-studio-0.1.7-beta.9-standard-arm64-adhoc-test.dmg
           mkdir -p "$RUNNER_TEMP/episode-mounted"
-          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/episode-mounted" release/episode-split-studio-0.1.7-beta.8-arm64-adhoc-test.dmg
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/episode-mounted" release/episode-split-studio-0.1.7-beta.9-standard-arm64-adhoc-test.dmg
           codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/episode-mounted/拆集工作台.app"
           hdiutil detach "$RUNNER_TEMP/episode-mounted"
       - uses: actions/upload-artifact@v4
         with:
-          name: episode-split-studio-arm64-adhoc-test-v017-beta8
-          path: release/episode-split-studio-0.1.7-beta.8-arm64-adhoc-test.dmg
+          name: episode-split-studio-v017-beta9-standard
+          path: release/episode-split-studio-0.1.7-beta.9-standard-arm64-adhoc-test.dmg
+          if-no-files-found: error
+      - name: Bundle offline visual model
+        run: |
+          git clone --depth 1 --branch v1.1.0 https://github.com/ggml-org/llama.cpp.git "$RUNNER_TEMP/llama.cpp"
+          cmake -S "$RUNNER_TEMP/llama.cpp" -B "$RUNNER_TEMP/llama-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
+          cmake --build "$RUNNER_TEMP/llama-build" --target llama-server --parallel 4
+          cp "$RUNNER_TEMP/llama-build/bin/llama-server" build/bin/llama-server
+          curl --fail --location --retry 3 --silent --show-error https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/main/SmolVLM2-500M-Video-Instruct-Q8_0.gguf -o build/models/SmolVLM2-500M-Video-Instruct-Q8_0.gguf
+          curl --fail --location --retry 3 --silent --show-error https://huggingface.co/ggml-org/SmolVLM2-500M-Video-Instruct-GGUF/resolve/main/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf -o build/models/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf
+          test "$(stat -f%z build/models/SmolVLM2-500M-Video-Instruct-Q8_0.gguf)" -gt 400000000
+          test "$(stat -f%z build/models/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf)" -gt 100000000
+          curl --fail --location --retry 3 --silent --show-error https://www.apache.org/licenses/LICENSE-2.0.txt -o build/models/SmolVLM2-LICENSE.txt
+          printf 'HuggingFaceTB/SmolVLM2-500M-Video-Instruct; ggml-org GGUF Q8_0; Apache-2.0; llama.cpp v1.1.0 MIT\n' > build/models/VISION-MODEL-SOURCE.txt
+          printf 'offline-vision-v1\n' > build/models/vision-edition.flag
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('package.json');data=json.loads(p.read_text())
+          data['build']['mac']['binaries'].append('Contents/Resources/bin/llama-server')
+          p.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
+          PY
+      - name: Check visual inference with bundled model
+        run: |
+          EPISODE_VISION_MODEL="$PWD/build/models/SmolVLM2-500M-Video-Instruct-Q8_0.gguf" \
+          EPISODE_VISION_PROJECTOR="$PWD/build/models/mmproj-SmolVLM2-500M-Video-Instruct-Q8_0.gguf" \
+          PATH="$PWD/build/bin:$PATH" python - <<'PY'
+          from PIL import Image
+          from tempfile import TemporaryDirectory
+          from pathlib import Path
+          from agent.visual_model import VisualAnalyzer
+          with TemporaryDirectory() as directory:
+              a,b=Path(directory)/'a.jpg',Path(directory)/'b.jpg'
+              Image.new('RGB',(384,384),'navy').save(a)
+              Image.new('RGB',(384,384),'orange').save(b)
+              with VisualAnalyzer() as visual:
+                  report=visual.describe(a,b)
+                  print('Offline visual model response:',report)
+                  assert isinstance(report,dict)
+          PY
+      - name: Create visual-edition ad-hoc signed DMG
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npx electron-builder --mac dmg --arm64 --publish never \
+            -c.mac.identity=- \
+            -c.mac.notarize=false \
+            -c.mac.entitlements=build/entitlements.mac.adhoc.plist \
+            -c.mac.entitlementsInherit=build/entitlements.mac.adhoc.inherit.plist \
+            -c.dmg.artifactName=episode-split-studio-0.1.7-beta.9-vision-arm64-adhoc-test.dmg
+      - name: Verify visual-edition signature and startup
+        run: |
+          app="release/mac-arm64/拆集工作台.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          python - <<'PY'
+          import subprocess
+          executable='release/mac-arm64/拆集工作台.app/Contents/MacOS/拆集工作台'
+          result=subprocess.run([executable,'--self-test'],capture_output=True,text=True,timeout=45)
+          print(result.stdout)
+          print(result.stderr)
+          assert result.returncode==0 and 'Packaged engine health check passed' in result.stdout
+          PY
+          hdiutil verify release/episode-split-studio-0.1.7-beta.9-vision-arm64-adhoc-test.dmg
+          mkdir -p "$RUNNER_TEMP/episode-mounted-vision"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/episode-mounted-vision" release/episode-split-studio-0.1.7-beta.9-vision-arm64-adhoc-test.dmg
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/episode-mounted-vision/拆集工作台.app"
+          hdiutil detach "$RUNNER_TEMP/episode-mounted-vision"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: episode-split-studio-v017-beta9-vision
+          path: release/episode-split-studio-0.1.7-beta.9-vision-arm64-adhoc-test.dmg
           if-no-files-found: error

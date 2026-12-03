@@ -1,0 +1,32 @@
+name: Publish beta.9 Mac test downloads
+on:
+  push:
+    paths:
+      - .github/workflows/publish-beta9-test.yml
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47069335301 -R "${{ github.repository }}" -n episode-split-studio-v017-beta9-standard -D standard
+          gh run download 47069335301 -R "${{ github.repository }}" -n episode-split-studio-v017-beta9-vision -D vision
+          test -s standard/episode-split-studio-0.1.7-beta.9-standard-arm64-adhoc-test.dmg
+          test -s vision/episode-split-studio-0.1.7-beta.9-vision-arm64-adhoc-test.dmg
+      - name: Publish pre-release with checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum standard/*.dmg vision/*.dmg > SHA256SUMS.txt
+          gh release create v0.1.7-beta.9-test standard/*.dmg vision/*.dmg SHA256SUMS.txt \
+            --repo "${{ github.repository }}" \
+            --target f531ab3a197d4bd8e51a583100ec3033c3e2974e \
+            --title "拆集工作台 0.1.7 beta.9 双版本 Mac 测试包" \
+            --notes "标准版与携带离线 SmolVLM2 视觉模型版。两个包均为 Apple Silicon ad-hoc 签名测试版，尚未进行 Apple Developer ID 公证；请先用短片验证切点，再处理大批量 NAS 素材。模型视觉判断仅作为待复核线索。" \
+            --prerelease --latest=false

@@ -492,7 +492,7 @@ def plan(settings, progress):
  if not confirmed:raise ValueError('请先在导入页确认原集顺序。')
  if os.environ.get('EPISODE_VISION_REQUIRED')=='1' and not visual_model.enabled():
   raise RuntimeError('视觉版安装包缺少本地模型或推理组件，请重新安装。')
- engine=story_analysis.ENGINE_VERSION+('-vision' if visual_model.enabled() else '-basic')+'-'+settings.get('language','en')
+ engine=story_analysis.ENGINE_VERSION+('-vision' if visual_model.enabled() else '-basic')
  reusable=False
  if STATE.get('plan') and STATE.get('planParams')==plan_key(settings) and STATE.get('planEngine')==engine:
   try:require_current_plan(settings);reusable=True

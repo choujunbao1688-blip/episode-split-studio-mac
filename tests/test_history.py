@@ -41,7 +41,10 @@ class HistoryTests(unittest.TestCase):
                                                         width=1080, height=1920,
                                                         audio=True)), patch.object(
                 agent, 'cached_analyse', return_value=(
-                    [{'time': 25, 'score': 4, 'reason': '剧情', 'confidence': 90}], 0, 50)):
+                    [{'time': 25, 'score': 4, 'reason': '剧情', 'confidence': 90}], 0, 50)), patch.object(
+                text_clean, 'voice_segments', return_value=[
+                    {'start': 22, 'end': 25, 'text': 'The DNA report proves you are my father.'}]), patch.object(
+                agent.story_analysis, 'sample_text', return_value=[]):
             agent.scan(str(self.sources), '')
             return agent.plan(self.settings, lambda *_: None)
 
@@ -137,3 +140,4 @@ class HistoryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

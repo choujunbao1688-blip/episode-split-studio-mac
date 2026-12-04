@@ -37,33 +37,59 @@ class VisualAnalyzer:
     def __init__(self):
         self.proc = None
         self.url = None
+        self.backend = None
+        self.log_path = Path.home() / 'Library' / 'Logs' / '拆集工作台' / 'visual-model.log'
 
     def __enter__(self):
         if not enabled():
             return self
         binary, model, projector = bundled_paths()
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_path.write_text('本地视觉模型启动记录（仅保存在本机）\n', encoding='utf-8')
+        failures = []
+        for backend, layers in (('GPU', 99), ('CPU', 0)):
+            reason = self._start(binary, model, projector, layers)
+            if reason is None:
+                self.backend = backend
+                return self
+            failures.append(f'{backend}：{reason}')
+        raise RuntimeError('本地视觉模型启动失败；已尝试显卡和 CPU。'
+                           f'原因：{"；".join(failures)}。详细日志：{self.log_path}')
+
+    def _start(self, binary, model, projector, layers):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
         self.url = f'http://127.0.0.1:{port}'
-        self.proc = subprocess.Popen([binary, '-m', str(model), '--mmproj', str(projector),
-                                      '--host', '127.0.0.1', '--port', str(port),
-                                      '-c', '4096', '-ngl', '99', '--no-webui'],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL)
+        with self.log_path.open('a', encoding='utf-8') as log:
+            log.write(f'\n--- {"显卡" if layers else "CPU"} 启动 ---\n')
+            log.flush()
+            try:
+                self.proc = subprocess.Popen([binary, '-m', str(model), '--mmproj', str(projector),
+                                              '--host', '127.0.0.1', '--port', str(port),
+                                              '-c', '4096', '-ngl', str(layers), '--no-webui',
+                                              *(['--device', 'none', '--no-mmproj-offload'] if not layers else [])],
+                                             stdin=subprocess.DEVNULL, stdout=log,
+                                             stderr=subprocess.STDOUT)
+            except OSError as exc:
+                log.write(f'无法执行推理程序：{exc}\n')
+                return f'无法执行推理程序（{exc.strerror or type(exc).__name__}）'
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError('本地视觉模型启动失败；请使用普通版或检查安装包。')
+                code = self.proc.returncode
+                self.url = None
+                return f'进程退出，状态码 {code}'
             try:
                 with urllib.request.urlopen(self.url + '/health', timeout=2) as response:
                     if response.status == 200:
-                        return self
+                        return None
             except (OSError, urllib.error.URLError):
                 pass
             time.sleep(.5)
         self.__exit__(None, None, None)
-        raise RuntimeError('本地视觉模型启动超时；请检查可用内存。')
+        self.url = None
+        return '等待启动超过 100 秒（请检查可用内存）'
 
     def __exit__(self, *_):
         if self.proc and self.proc.poll() is None:

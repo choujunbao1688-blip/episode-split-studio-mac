@@ -515,6 +515,8 @@ def plan(settings, progress):
  rows=[]; startnum=max(1,int(settings.get('startEpisode',1)))
  warnings=list(STATE.get('warnings') or [])
  with visual_model.VisualAnalyzer() as visual:
+  if visual.backend=='CPU':
+   warnings.append('本机显卡未能启动视觉模型，已切换到 CPU；视觉分析可能明显变慢。详情见 ~/Library/Logs/拆集工作台/visual-model.log。')
   for i,(f,(cands,intro,end)) in enumerate(zip(files,analyses)):
    speech=[]
    if f.get('audio'):

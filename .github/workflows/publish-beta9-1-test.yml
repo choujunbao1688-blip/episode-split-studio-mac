@@ -1,0 +1,32 @@
+name: Publish beta.9.1 Mac test downloads
+on:
+  push:
+    paths:
+      - .github/workflows/publish-beta9-1-test.yml
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download verified build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47255864067 -R "${{ github.repository }}" -n episode-split-studio-v017-beta9-1-standard -D standard
+          gh run download 47255864067 -R "${{ github.repository }}" -n episode-split-studio-v017-beta9-1-vision -D vision
+          test -s standard/episode-split-studio-0.1.7-beta.9.1-standard-arm64-adhoc-test.dmg
+          test -s vision/episode-split-studio-0.1.7-beta.9.1-vision-arm64-adhoc-test.dmg
+      - name: Publish pre-release with checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum standard/*.dmg vision/*.dmg > SHA256SUMS.txt
+          gh release create v0.1.7-beta.9.1-test standard/*.dmg vision/*.dmg SHA256SUMS.txt \
+            --repo "${{ github.repository }}" \
+            --target 5facce14c37b0604d79aa8ca03a85407d56f443b \
+            --title "拆集工作台 0.1.7 beta.9.1 Mac 测试包" \
+            --notes "修复视觉版模型启动排错：显卡无法启动时自动尝试 CPU，保留本机启动日志并显示失败状态。标准版同步更新版本号。两个包均为 Apple Silicon ad-hoc 签名测试版，尚未进行 Apple Developer ID 公证；请先用短片验证。" \
+            --prerelease --latest=false

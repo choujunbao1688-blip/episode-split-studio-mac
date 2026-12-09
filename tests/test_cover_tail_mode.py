@@ -66,7 +66,8 @@ class CoverTailModeTests(unittest.TestCase):
         self.assertEqual(agent.plan_key(self.settings)['planMode'], 'cover-tail')
 
     def test_equal_target_in_story_mode_still_uses_story_cuts(self):
-        settings = dict(self.settings, planMode='story', autoRemoveIntroCover=False)
+        settings = dict(self.settings, planMode='story', autoRemoveIntroCover=False,
+                        maxSeconds=60)
         def story(f):
             cuts = ([{'time': 56, 'score': 3.1, 'reason': '剧情变化'}]
                     if f['name'] == '1.mp4' else [])

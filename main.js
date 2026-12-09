@@ -26,7 +26,7 @@ function saveNotificationMode(mode){
  notificationMode=mode;return {mode,supported:Notification.isSupported()};
 }
 function focusJob(kind){
- const step=kind==='plan'?2:['export','export-clean','export-srt'].includes(kind)?4:3;
+ const step=['plan','cover-tail'].includes(kind)?2:['export','export-clean','export-srt'].includes(kind)?4:3;
  if(!window)createWindow(serverConfig.token,serverConfig.port);
  if(window.isMinimized())window.restore();window.show();window.focus();
  if(window.webContents.isLoading())window.webContents.once('did-finish-load',()=>window?.webContents.send('open-task',step));
@@ -41,6 +41,25 @@ function showTaskNotification(job){
  notice.on('failed',(_event,error)=>{activeNotifications.delete(notice);console.error('系统通知失败：',error)});
  notice.show();return true;
 }
+ipcMain.handle('notify-count-match',(_event,count,nonce)=>{
+ if(!Number.isSafeInteger(count)||count<1||count>10000||!/^\w{8,80}$/.test(nonce))throw new Error('确认信息无效。');
+ if(!Notification.isSupported())return false;
+ const notice=new Notification({
+  title:'拆集工作台 · 确认处理模式',
+  body:`原集与目标均为 ${count} 集。是否仅替换封面并添加片尾？点击通知可回到工作台选择。`,
+  actions:[{type:'button',text:'仅替换封面与片尾'}],
+  silent:false
+ });
+ activeNotifications.add(notice);
+ notice.once('close',()=>activeNotifications.delete(notice));
+ notice.on('click',()=>{focusJob('plan');window?.webContents.send('count-match-open',nonce)});
+ notice.on('action',(_event,index)=>{
+  focusJob('plan');
+  if(index===0)window?.webContents.send('count-match-accept',nonce);
+ });
+ notice.on('failed',(_event,error)=>{activeNotifications.delete(notice);console.error('模式确认通知失败：',error)});
+ notice.show();return true;
+});
 async function pollJob(){
  if(checkingJob||!serverConfig||app.isQuitting)return;
  checkingJob=true;

@@ -19,7 +19,7 @@ function shouldNotify(mode,job){
 }
 
 function notificationText(job){
- const names={plan:'剧情分析拆点',sample:'样片生成',tail:'片尾预览',
+ const names={plan:'剧情分析拆点','cover-tail':'封面与片尾方案',sample:'样片生成',tail:'片尾预览',
               export:'成片导出','export-clean':'纯净版成片导出','export-srt':'SRT 导出'};
  const name=names[job.kind]||'处理任务';
  if(job.status==='error')return {title:`拆集工作台 · ${name}失败`,
@@ -29,6 +29,8 @@ function notificationText(job){
    body:'任务已结束，请返回工作台检查进度和已生成文件。'};
  if(job.kind==='plan')return {title:'拆集工作台 · 切点分析完成',
   body:`规划 ${Number(job.result?.count)||0} 集，请复核切点和编号。`};
+ if(job.kind==='cover-tail')return {title:'拆集工作台 · 封面与片尾方案完成',
+  body:`一对一规划 ${Number(job.result?.count)||0} 集，未运行剧情拆点。请检查样片。`};
  if(job.kind==='export'||job.kind==='export-clean')return {title:`拆集工作台 · ${name}完成`,
   body:`已处理 ${Number(job.result?.files)||0} 集 MP4${job.result?.srtFolder?' 与 SRT':''}，点此查看最近记录。`};
  if(job.kind==='export-srt')return {title:'拆集工作台 · SRT 导出完成',

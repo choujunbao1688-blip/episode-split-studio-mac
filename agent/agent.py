@@ -1239,6 +1239,7 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/export-srt':
     with LOCK:STATE['settings'].update(data.get('settings',{}))
     require_current_plan(STATE['settings'])
+    if STATE['planParams'].get('planMode')=='cover-tail':raise ValueError('一对一封面与片尾模式不导出 SRT；如需字幕，请切回剧情模式。')
     rows=list(STATE['plan']);settings=dict(STATE['settings'])
     if not rows:raise ValueError('请先生成拆集方案')
     if not data.get('folder'):raise ValueError('请单独选择 SRT 导出目录。')

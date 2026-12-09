@@ -25,7 +25,7 @@ function updateModeUI(){
  $('planModeHint').textContent=fast?'每个原文件对应一集，目标参考值须等于已导入集数；跳过剧情分析，仅使用原片顺序、片头裁切、封面和片尾参数。':'目标集数是参考值；剧情切点优先。';
  if(fast){$('coverEnabled').checked=true;$('coverExport').checked=true;$('tailEnabled').checked=true;$('removeText').checked=false;$('exportSrt').checked=false;}
  for(let id of ['coverEnabled','coverExport','tailEnabled','removeText','exportSrt'])$(id).disabled=fast;
- for(let id of ['cutTime','saveCut','repairPlan'])$(id).disabled=fast;
+ for(let id of ['cutTime','saveCut','repairPlan','exportSrtOnly'])$(id).disabled=fast;
  $('selectedDesc').title=fast?'一对一模式不提供切点修正；切换到剧情模式后可分析和复核。':'';
  refresh();
 }

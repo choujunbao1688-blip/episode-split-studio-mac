@@ -65,6 +65,18 @@ class CoverTailModeTests(unittest.TestCase):
         self.assertEqual(agent.plan_key(dict(self.settings, planMode='story')), legacy)
         self.assertEqual(agent.plan_key(self.settings)['planMode'], 'cover-tail')
 
+    def test_equal_target_in_story_mode_still_uses_story_cuts(self):
+        settings = dict(self.settings, planMode='story', autoRemoveIntroCover=False)
+        def story(f):
+            cuts = ([{'time': 56, 'score': 3.1, 'reason': '剧情变化'}]
+                    if f['name'] == '1.mp4' else [])
+            return cuts, 0, f['duration']
+        with patch.object(agent, 'cached_analyse', side_effect=story):
+            rows = agent.plan(settings, lambda *_: None)['plan']
+        self.assertEqual([(r['episode'], r['source'], r['start'], r['end'])
+                          for r in rows], [(20, 0, 0, 56), (21, 0, 56, 125),
+                                           (22, 1, 0, 80)])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -13,7 +13,9 @@ on:
       - preload.js
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,7 +42,7 @@ jobs:
           node scripts/prepare-binaries.js
       - name: Build local text and speech recognition
         run: |
-          swiftc -O -framework Vision -framework AppKit scripts/ocr.swift -o build/bin/episode-ocr
+          swiftc -target arm64-apple-macos15.0 -O -framework Vision -framework AppKit scripts/ocr.swift -o build/bin/episode-ocr
           git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper.cpp"
           cmake -S "$RUNNER_TEMP/whisper.cpp" -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_TESTS=OFF
           cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli --parallel 4
@@ -61,6 +63,37 @@ jobs:
       - name: Check packaged FFmpeg media effects
         run: |
           PATH="$PWD/build/bin:$PATH" python -m unittest discover -s tests -p 'test_media_effects.py' -v
+      - name: Check one-to-one standalone SRT with Apple Vision
+        run: |
+          PATH="$PWD/build/bin:$PATH" python - <<'PY'
+          import tempfile, subprocess
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+          from agent import agent
+          with tempfile.TemporaryDirectory() as folder:
+              tmp = Path(folder)
+              agent.CACHE = tmp/'cache'
+              agent.CACHE.mkdir()
+              image = Image.new('RGB', (720,1280), 'black')
+              draw = ImageDraw.Draw(image)
+              font = ImageFont.truetype('agent/fonts/DejaVuSerif-Bold.ttf', 52)
+              draw.text((360,900), 'Hello world', fill='white', font=font, anchor='mm')
+              image.save(tmp/'input.png')
+              path = tmp/'1.mp4'
+              subprocess.run(['ffmpeg','-loglevel','error','-loop','1','-i',str(tmp/'input.png'),'-t','2','-c:v','libx264','-pix_fmt','yuv420p',str(path)],check=True)
+              source = dict(path=str(path),name=path.name,**agent.probe(path))
+              agent.STATE.update(files=[source],poster='',plan=[],orderConfirmed=True,warnings=[])
+              options = dict(planMode='cover-tail',target=2,startEpisode=20,autoRemoveIntroCover=False,coverEnabled=False,tailEnabled=False,exportSrt=False,removeNameBars=False)
+              rows = agent.plan(options,lambda *_: None)['plan']
+              agent.require_current_plan(options)
+              dest = tmp/'subtitles'
+              dest.mkdir()
+              agent.export_srt_only(rows, options, dest, lambda *_: None)
+              text = (dest/'20.srt').read_text()
+              print(text)
+              assert 'world' in text.lower()
+              assert [file.name for file in dest.iterdir()] == ['20.srt']
+          PY
       - name: Create ad-hoc signed test DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

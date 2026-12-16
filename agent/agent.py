@@ -178,10 +178,7 @@ def save_analysis_history():
 def require_current_plan(settings):
  with LOCK:
   if not STATE.get('plan'):raise ValueError('请先生成拆集方案')
-  if STATE.get('planParams')!=plan_key(settings):raise ValueError('分集条件已更改，请重新生成切点。')
-  if settings.get('planMode')=='cover-tail':
-   if len(STATE['plan'])!=len(STATE['files']) or not settings.get('coverEnabled') or not settings.get('tailEnabled') or settings.get('removeText') or settings.get('exportSrt'):
-    raise ValueError('仅替换封面与片尾模式须保持一对一集数、开启封面与片尾，并关闭纯净版和 SRT；请核对设置。')
+  if plan_key(STATE.get('planParams') or {})!=plan_key(settings):raise ValueError('分集条件已更改，请重新生成方案。')
   snapshot={'files':STATE['files'],'fingerprints':STATE.get('planFingerprints'),
             'poster':STATE.get('poster'),'posterFingerprint':STATE.get('posterFingerprint'),
             'planParams':STATE['planParams']}
@@ -204,6 +201,8 @@ def current_source_bounds():
   bounds=STATE.get('sourceBounds')
   files=list(STATE['files']);settings=dict(STATE.get('settings') or {});poster=STATE.get('poster')
  if bounds and len(bounds)==len(files):return bounds
+ if settings.get('planMode')=='cover-tail':
+  return [dict(zip(('start','end'),cover_tail_interval(f,settings,poster))) for f in files]
  # beta.5 plans did not save the clean intervals. Their per-source analyses
  # are cached, so this reconstructs the expected coverage without replanning.
  return [{'start':round(start,2),'end':round(end,2)}
@@ -211,6 +210,8 @@ def current_source_bounds():
 
 def validate_plan_coverage(rows,files,bounds,params):
  if len(bounds)!=len(files) or not rows:raise ValueError('分集方案不完整；请重新生成切点。')
+ if (params or {}).get('planMode')=='cover-tail' and [r['source'] for r in rows]!=list(range(len(files))):
+  raise ValueError('一对一方案的原集顺序或数量不一致，已停止导出。请重新生成方案。')
  first=max(1,int((params or {}).get('startEpisode',rows[0]['episode'])))
  if [r['source'] for r in rows]!=sorted(r['source'] for r in rows):
   raise ValueError('原集顺序发生混乱，已阻止保存和导出；请重新生成切点。')
@@ -343,9 +344,7 @@ def restore():
    if d.get('plan') and (any(k not in (d.get('planParams') or {}) for k in PLAN_FIELDS) or not d.get('planFingerprints')):
     d.update(plan=[],planParams=None)
    elif d.get('planParams'):
-    mode=d['planParams'].get('planMode')
-    d['planParams']={k:d['planParams'].get(k) for k in PLAN_FIELDS}
-    if mode=='cover-tail':d['planParams']['planMode']=mode
+    d['planParams']=plan_key(d['planParams'])
    legacy='sourceOrderMode' not in d
    if d.get('sourceOrderMode')!='manual':
     old=[f['path'] for f in d.get('files',[])]
@@ -488,8 +487,25 @@ def plan_key(settings):
  key={name:settings.get(name) for name in PLAN_FIELDS}
  # Keep beta.8 narrative plans and history compatible. The explicit one-to-one
  # mode gets a distinct key so it can never reuse narrative cut points.
- if settings.get('planMode')=='cover-tail':key['planMode']='cover-tail'
+ if settings.get('planMode')=='cover-tail':
+  key.update(planMode='cover-tail',target=None,minSeconds=None,maxSeconds=None,removeOld=None)
+  if settings.get('trimFrozenEnd'):key['trimFrozenEnd']=True
  return key
+
+def trailing_freeze_start(f):
+ # Only an uninterrupted final freeze qualifies. A still followed by motion is kept.
+ duration=float(f['duration'])
+ offset=max(0,duration-9)
+ try:
+  result=subprocess.run(['ffmpeg','-nostdin','-v','info','-ss',str(offset),'-i',f['path'],
+                         '-vf','freezedetect=n=-45dB:d=0.7','-an','-f','null','-'],
+                        capture_output=True,text=True,timeout=60)
+  events=re.findall(r'freeze_(start|end): ([0-9.]+)',result.stderr)
+  if not result.returncode and events and events[-1][0]=='start':
+   start=offset+float(events[-1][1])
+   if max(0,duration-7)<start<duration:return start
+ except (OSError,subprocess.SubprocessError,ValueError):pass
+ return duration
 
 def cover_tail_interval(f,settings,poster):
  """One source becomes one episode; never run the narrative/audio analyser."""
@@ -498,6 +514,7 @@ def cover_tail_interval(f,settings,poster):
  frame_skip=max(0,int(settings.get('trimIntroFrames',0)),int(f.get('headTrimFrames',0)))
  start=max(cover_frames/fps,frame_skip/fps,float(settings.get('trimIntroSeconds',0)))
  end=float(f['duration'])-max(0,float(f.get('tailTrim',0)))
+ if settings.get('trimFrozenEnd') and not f.get('tailTrim'):end=min(end,trailing_freeze_start(f))
  if end-start<.01:
   raise ValueError(f'{f["name"]} 的片头或旧片尾裁切超出原片；未修改源文件。')
  return round(start,2),round(end,2)
@@ -507,8 +524,10 @@ def plan(settings, progress):
   files=list(STATE['files']);confirmed=STATE.get('orderConfirmed',False);poster=STATE.get('poster')
  if not files: raise ValueError('请先导入剧集。')
  if not confirmed:raise ValueError('请先在导入页确认原集顺序。')
+ direct=settings.get('planMode')=='cover-tail'
+ target=len(files) if direct else max(1,int(settings.get('target',len(files))))
  reusable=False
- if STATE.get('plan') and STATE.get('planParams')==plan_key(settings):
+ if STATE.get('plan') and plan_key(STATE.get('planParams') or {})==plan_key(settings):
   try:require_current_plan(settings);reusable=True
   except ValueError:pass
  if reusable:
@@ -516,16 +535,9 @@ def plan(settings, progress):
    STATE['settings']=settings
    rows=copy.deepcopy(STATE['plan'])
   persist();save_analysis_history()
-  progress('已复用最近拆点记录（包含人工切点）',100)
-  return {'plan':rows,'count':len(rows),'target':int(settings.get('target',len(files))),'warnings':STATE['warnings'],'reused':True}
- minlen=max(10,float(settings.get('minSeconds',45)));maxlen=max(minlen,float(settings.get('maxSeconds',60)))
- target=max(1,int(settings.get('target',len(files))))
- if settings.get('planMode')=='cover-tail':
-  if target!=len(files):raise ValueError(f'仅替换封面与片尾要求目标集数等于已导入的 {len(files)} 集，请先调整目标参考值。')
-  if not poster or not settings.get('coverEnabled',True) or not settings.get('tailEnabled',True):
-   raise ValueError('仅替换封面与片尾需要选择纯净海报，并启用分集封面与片尾定帧。')
-  if settings.get('removeText') or settings.get('exportSrt'):
-   raise ValueError('仅替换封面与片尾模式不处理纯净版或 SRT，请关闭相关选项；如需字幕可在常规模式单独导出。')
+  progress('已复用一对一方案' if direct else '已复用最近拆点记录（包含人工切点）',100)
+  return {'plan':rows,'count':len(rows),'target':target,'warnings':STATE['warnings'],'reused':True}
+ if direct:
   startnum=max(1,int(settings.get('startEpisode',1)))
   rows=[];bounds=[]
   for i,f in enumerate(files):
@@ -534,16 +546,17 @@ def plan(settings, progress):
    rows.append({'id':i+1,'episode':startnum+i,'source':i,'sourceOrdinal':i+1,
                 'sourceNumber':f.get('sourceNumber'),'segment':1,'segmentsInSource':1,
                 'file':f['name'],'start':a,'end':e,'duration':round(e-a,2),
-                'cutReason':'仅替换首帧封面与添加片尾定帧','confidence':100,'review':False})
+                'cutReason':'按原集顺序一对一保留','confidence':100,'review':False})
    progress(f'已检查 {i+1}/{len(files)} · {f["name"]}',(i+1)/len(files)*90)
   fingerprints=plan_fingerprints(files)
-  poster_fingerprint=file_fingerprint(poster) if settings.get('autoRemoveIntroCover',True) else None
+  poster_fingerprint=file_fingerprint(poster) if poster and settings.get('autoRemoveIntroCover',True) else None
   validate_plan_coverage(rows,files,bounds,plan_key(settings))
   with LOCK:STATE.update(plan=rows,planParams=plan_key(settings),planFingerprints=fingerprints,
    posterFingerprint=poster_fingerprint,sourceBounds=bounds,settings=settings,analyses=[],
    samples={},sampleCovers={},sampleSignature=None)
-  persist();save_analysis_history();progress('一对一封面与片尾方案已生成，未运行剧情拆点',100)
+  persist();save_analysis_history();progress('一对一方案已生成，未运行剧情拆点',100)
   return {'plan':rows,'count':len(rows),'target':target,'warnings':STATE['warnings']}
+ minlen=max(10,float(settings.get('minSeconds',45)));maxlen=max(minlen,float(settings.get('maxSeconds',60)))
  analyses=[None]*len(files)
  with ThreadPoolExecutor(max_workers=min(2,len(files))) as pool:
   futures={pool.submit(clean_source_interval,f,settings,poster):i for i,f in enumerate(files)}
@@ -669,6 +682,7 @@ def render_signature(settings,rows=None,assets=None):
  if assets is None:assets=render_assets(settings)
  ignored={'exportSrt','srtFolder','target','startEpisode','minSeconds','maxSeconds',
           'removeOld','trimIntroSeconds','trimIntroFrames','autoRemoveIntroCover'}
+ ignored.add('trimFrozenEnd')
  if not settings.get('removeText'):
   ignored.update({'language','subtitleTopPct','subtitleBottomPct','nameTopPct',
                   'nameBottomPct','removeNameBars'})
@@ -700,7 +714,7 @@ def export_one(row,s,out,job=None):
  f=STATE['files'][row['source']];start=float(row['start']);dur=float(row['end'])-start
  if dur<=0: raise ValueError('切点顺序错误。')
  work=CACHE/'render';work.mkdir(exist_ok=True)
- coverpath=work/f'cover-{row["episode"]}.png';poster=cover(coverpath,row['episode'],s)
+ coverpath=work/f'cover-{row["episode"]}.png';poster=cover(coverpath,row['episode'],s) if s.get('coverEnabled',True) else None
  if s.get('coverEnabled',True) and not poster:raise ValueError('请先选择纯净海报，或关闭分集封面。')
  include_cover=bool(poster and s.get('coverEnabled',True));tail=bounded(s.get('tailDuration',2.8),2.8,.6,6) if s.get('tailEnabled',True) else 0
  style=s.get('tailStyle','warmflare') if s.get('tailStyle') in {'warmflare','flash','freeze','custom'} else 'warmflare'
@@ -1139,7 +1153,8 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/repair-plan':
     with LOCK:
      if STATE.get('job') and STATE['job']['status']=='running':raise ValueError('任务运行中，暂不能修复切点。')
-     if not STATE.get('plan'):raise ValueError('尚无分集方案，请先生成切点。')
+     if not STATE.get('plan'):raise ValueError('尚无分集方案，请先生成方案。')
+     if STATE['planParams'].get('planMode')=='cover-tail':raise ValueError('一对一模式保留原集边界，无需补齐切点。')
      snapshot={'files':STATE['files'],'fingerprints':STATE.get('planFingerprints'),
                'poster':STATE.get('poster'),'posterFingerprint':STATE.get('posterFingerprint'),
                'planParams':STATE.get('planParams')}
@@ -1154,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
     with LOCK:
      if STATE.get('job') and STATE['job']['status']=='running':raise ValueError('任务运行中，暂不能修改切点。')
      require_current_plan(STATE['settings'])
-     if STATE['planParams'].get('planMode')=='cover-tail':raise ValueError('当前是一对一封面与片尾模式，不能新增剧情切点；如需拆集，请切回剧情模式重新分析。')
+     if STATE['planParams'].get('planMode')=='cover-tail':raise ValueError('当前是一对一模式，不能新增剧情切点；如需拆集，请切回剧情模式重新分析。')
      if not math.isfinite(t) or ix<0 or ix>=len(STATE['plan']):raise ValueError('切点集号或时间无效，请重新选择。')
      rows=copy.deepcopy(STATE['plan']);a=rows[ix];b=rows[ix+1] if ix+1<len(rows) else None
      adjacent=bool(b and a['source']==b['source'])
@@ -1237,10 +1252,11 @@ class Handler(BaseHTTPRequestHandler):
      modes.append(('srt',Path(settings['srtFolder']).expanduser().resolve()))
     self.respond(start_job('export-clean' if mode=='clean' else 'export',lambda progress:tracked_export(modes,rows,settings,lambda:export_episodes(rows,settings,out,progress))))
    elif path=='/export-srt':
-    with LOCK:STATE['settings'].update(data.get('settings',{}))
-    require_current_plan(STATE['settings'])
-    if STATE['planParams'].get('planMode')=='cover-tail':raise ValueError('一对一封面与片尾模式不导出 SRT；如需字幕，请切回剧情模式。')
-    rows=list(STATE['plan']);settings=dict(STATE['settings'])
+    with LOCK:
+     settings={**STATE['settings'],**data.get('settings',{})}
+     require_current_plan(settings)
+     rows=list(STATE['plan'])
+     STATE['settings']=settings
     if not rows:raise ValueError('请先生成拆集方案')
     if not data.get('folder'):raise ValueError('请单独选择 SRT 导出目录。')
     folder=safe_out(data['folder'])

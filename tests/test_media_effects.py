@@ -14,6 +14,41 @@ class MediaEffectsTests(unittest.TestCase):
         subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', *map(str, args)],
                        check=True, capture_output=True, timeout=60)
 
+    def test_one_to_one_cover_without_freeze_and_freeze_without_cover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, poster = root/'1.mp4', root/'poster.png'
+            Image.new('RGB',(180,320),'blue').save(poster)
+            self.ffmpeg('-f','lavfi','-i','testsrc2=size=180x320:rate=25:duration=1.6',
+                        '-vf','tpad=stop_mode=clone:stop_duration=1.2',
+                        '-c:v','libx264','-pix_fmt','yuv420p',source)
+            old_cache,old_state=agent.CACHE,dict(agent.STATE)
+            try:
+                agent.CACHE = root/'cache'
+                agent.CACHE.mkdir()
+                f = dict(path=str(source),name=source.name,**agent.probe(source))
+                agent.STATE.update(files=[f],poster=str(poster),plan=[],orderConfirmed=True,warnings=[])
+                settings=dict(planMode='cover-tail',target=94,startEpisode=20,
+                              autoRemoveIntroCover=False,coverEnabled=True,tailEnabled=False,
+                              preset='ultrafast',tailStyle='freeze',tailDuration=1.2)
+                row=agent.plan(settings,lambda *_:None)['plan'][0]
+                self.assertAlmostEqual(row['end'],2.8,delta=.05)
+                video=root/'cover.mp4'
+                agent.export_one(row,settings,video)
+                agent.verify_sample_cover(video,agent.CACHE/'render'/'cover-20.png')
+                self.assertAlmostEqual(agent.probe(video)['duration'],3.6,delta=.1)
+                settings.update(coverEnabled=False,tailEnabled=True,trimFrozenEnd=True)
+                row=agent.plan(settings,lambda *_:None)['plan'][0]
+                self.assertAlmostEqual(row['end'],1.6,delta=.1)
+                poster.unlink()
+                video=root/'tail.mp4'
+                agent.export_one(row,settings,video)
+                self.assertAlmostEqual(agent.probe(video)['duration'],2.8,delta=.15)
+            finally:
+                agent.CACHE=old_cache
+                agent.STATE.clear()
+                agent.STATE.update(old_state)
+
     def test_single_cover_frame_is_detected_at_native_frame_rate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

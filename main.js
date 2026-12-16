@@ -46,8 +46,8 @@ ipcMain.handle('notify-count-match',(_event,count,nonce)=>{
  if(!Notification.isSupported())return false;
  const notice=new Notification({
   title:'拆集工作台 · 确认处理模式',
-  body:`原集与目标均为 ${count} 集。是否仅替换封面并添加片尾？点击通知可回到工作台选择。`,
-  actions:[{type:'button',text:'仅替换封面与片尾'}],
+  body:`原集与目标均为 ${count} 集。是否按原集一对一处理，跳过剧情拆点？封面、片尾和字幕可自选。`,
+  actions:[{type:'button',text:'一对一保留原集'}],
   silent:false
  });
  activeNotifications.add(notice);
